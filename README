@@ -1,0 +1,2 @@
+iverilog -o synth_sim nco.v tb_synth.v; vvp synth_sim; py txt_to_wav.py
+That is the one-line command used to run this text and give a regular output file that plays a 1-sec clean 440 Hz tone
