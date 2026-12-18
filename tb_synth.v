@@ -52,6 +52,9 @@ module tb_synth;
         wave_sel = 2'b01;
         record_samples(48000);
 
+        wave_sel = 2'b11; // Mute
+        record_samples(24000); // 0.5 seconds of silence
+
         // 1s Triangle
         wave_sel = 2'b10;
         record_samples(48000);
