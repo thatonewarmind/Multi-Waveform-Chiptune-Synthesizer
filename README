@@ -1,6 +1,52 @@
-iverilog -o synth_sim nco.v tb_synth.v; vvp synth_sim; py txt_to_wav.py
-That is the one-line command used to run this text and give a regular output file that plays a 1-sec clean 440 Hz tone
+# Verilog Multi-Waveform Chiptune Synthesizer
 
+A synthesizable **Direct Digital Synthesis (DDS)** chiptune audio engine written in Verilog, verified via an Icarus Verilog simulation pipeline that renders raw 16-bit signed PCM samples directly into playable `.wav` files.
 
-#How am I playing 4 tones with 1 440 Hz output?
-The way this works is that each waveform is generating different harmonics from the same frequency of 440 Hz. 
+## Features
+- **32-Bit Phase Accumulator (NCO):** Provides $\approx 0.000011\text{ Hz}$ frequency resolution at a $48\text{ kHz}$ sample rate.
+- **Multi-Waveform Generation:** Single phase accumulator feeding three parallel combinational waveform shapers plus a Mute state, selected via a 4-to-1 multiplexer:
+  - **Pulse / Square (`2'b00`):** Variable duty cycle (`duty_cycle = 128` for 50% square, `32` for 12.5% NES-style thin pulse).
+  - **Sawtooth (`2'b01`):** Unsigned-to-signed conversion via single-gate MSB inversion.
+  - **Triangle (`2'b10`):** Symmetric up-down ramp using MSB-controlled bitwise folding.
+  - **Mute (`2'b11`):** Zero-amplitude output (`16'sd0`) for clean musical rests without DC offset.
+- **Zero-Multiplier Architecture:** All wave shaping, centering, and headroom scaling (`>>> 1` arithmetic right shifts) are implemented using pure bit-slicing, bitwise inversion, and wire routing.
+- **Verilog-to-WAV Pipeline:** Automated testbench (`tb_synth.v`) and Python converter (`txt_to_wav.py`) for rapid acoustic verification without requiring physical FPGA hardware.
+
+---
+
+## Architecture & DSP Fundamentals
+
+### System Parameters
+| Parameter | Value | Notes |
+| :--- | :--- | :--- |
+| **Sample Rate ($f_s$)** | `48,000 Hz` | Standard digital audio rate |
+| **Output Format** | `16-bit Signed PCM (Q1.15)` | Normalized amplitude range `[-1.0, +1.0)` |
+| **Phase Accumulator Width ($N$)** | `32 bits` | Natural modulo-$2^{32}$ wrap-around |
+| **Frequency Resolution ($\Delta f$)** | `0.000011 Hz` | $\Delta f = f_s / 2^{32}$ |
+
+### DDS Tuning Equation
+Pitch is controlled by the 32-bit `tuning_word` ($M$), which sets the phase step per clock cycle:
+
+$$f_{\text{out}} = \frac{M \cdot f_s}{2^{32}} \quad \Longrightarrow \quad M = \left\lfloor \frac{f_{\text{out}} \cdot 2^{32}}{f_s} \right\rfloor$$
+
+For example, **A4 (440 Hz)** at $48\text{ kHz}$ uses `tuning_word = 32'd39370534`.
+
+### Hardware Design Decisions
+- **Phase Truncation:** All 32 bits are retained in `phase` for long-term frequency accuracy, while only the top 8–16 MSBs are tapped for waveform generation.
+- **DC Offset Elimination:** Audio samples are centered around `0` in two's complement. For the sawtooth wave, subtracting $2^{15}$ from the unsigned top 16 bits is accomplished by flipping the MSB (`{~phase[31], phase[30:16]}`).
+- **Headroom Scaling:** Outputs are scaled by `1/2` using a signed arithmetic right shift (`>>> 1`, peaking at $\pm 16,384$) to prevent signed overflow when mixing multiple channels.
+
+---
+
+## Project Structure
+```text
+.
+├── nco.v           # Synthesizable multi-waveform Numerically Controlled Oscillator
+├── tb_synth.v      # Simulation testbench (cycles through waveforms, writes audio.txt)
+├── txt_to_wav.py   # Packs 16-bit signed integer samples into a 48 kHz mono WAV file
+├── .gitignore      # Excludes simulation binaries and generated audio
+└── README.md       # Project documentation
+
+Windows(PowerShell) Start: iverilog -o synth_sim nco.v tb_synth.v; vvp synth_sim; py txt_to_wav.py
+macOS/Linux Start: iverilog -o synth_sim nco.v tb_synth.v && vvp synth_sim && python3 txt_to_wav.py
+
