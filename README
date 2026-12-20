@@ -42,6 +42,8 @@ For example, **A4 (440 Hz)** at $48\text{ kHz}$ uses `tuning_word = 32'd39370534
 ```text
 .
 ├── nco.v           # Synthesizable multi-waveform Numerically Controlled Oscillator
+├── lfsr_noise.v          # Linear Feedback Shift Register(LFSR) (fakes the randomness of noise)
+├─  tb_noise.v          # LFSR Testbench(Cycles through noises, writes noise_sim)
 ├── tb_synth.v      # Simulation testbench (cycles through waveforms, writes audio.txt)
 ├── txt_to_wav.py   # Packs 16-bit signed integer samples into a 48 kHz mono WAV file
 ├── .gitignore      # Excludes simulation binaries and generated audio
