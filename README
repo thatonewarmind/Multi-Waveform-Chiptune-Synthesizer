@@ -1,16 +1,18 @@
-# Verilog Multi-Waveform Chiptune Synthesizer
+# Verilog 3-Channel Chiptune Synthesizer
 
-A synthesizable **Direct Digital Synthesis (DDS)** chiptune audio engine written in Verilog, verified via an Icarus Verilog simulation pipeline that renders raw 16-bit signed PCM samples directly into playable `.wav` files.
+A synthesizable, zero-multiplier **3-channel 8-bit chiptune audio engine** written in Verilog. Built using Direct Digital Synthesis (DDS), a Linear Feedback Shift Register (LFSR) percussion channel with a hardware decay envelope, a ROM-based note sequencer, and a sign-extended digital mixer. Verified end-to-end via an Icarus Verilog simulation pipeline that renders raw 16-bit signed PCM samples directly into playable `.wav` files.
 
 ## Features
-- **32-Bit Phase Accumulator (NCO):** Provides $\approx 0.000011\text{ Hz}$ frequency resolution at a $48\text{ kHz}$ sample rate.
-- **Multi-Waveform Generation:** Single phase accumulator feeding three parallel combinational waveform shapers plus a Mute state, selected via a 4-to-1 multiplexer:
-  - **Pulse / Square (`2'b00`):** Variable duty cycle (`duty_cycle = 128` for 50% square, `32` for 12.5% NES-style thin pulse).
+- **3-Channel Polyphonic Engine (`chiptune_top.v`):** Synchronizes a 12.5% thin-pulse lead, a triangle bassline, and an LFSR drum kit (kick, snare, hi-hat) from a single master tempo timer.
+- **32-Bit Multi-Waveform NCO (`nco.v`):** Single phase accumulator feeding three parallel combinational waveform shapers plus a Mute state, selected via a 4-to-1 multiplexer:
+  - **Pulse / Square (`2'b00`):** Variable duty cycle (`128` = 50% square, `32` = 12.5% NES-style thin pulse).
   - **Sawtooth (`2'b01`):** Unsigned-to-signed conversion via single-gate MSB inversion.
   - **Triangle (`2'b10`):** Symmetric up-down ramp using MSB-controlled bitwise folding.
   - **Mute (`2'b11`):** Zero-amplitude output (`16'sd0`) for clean musical rests without DC offset.
-- **Zero-Multiplier Architecture:** All wave shaping, centering, and headroom scaling (`>>> 1` arithmetic right shifts) are implemented using pure bit-slicing, bitwise inversion, and wire routing.
-- **Verilog-to-WAV Pipeline:** Automated testbench (`tb_synth.v`) and Python converter (`txt_to_wav.py`) for rapid acoustic verification without requiring physical FPGA hardware.
+- **15-Bit LFSR Percussion & Decay Envelope (`lfsr_noise.v`):** Pseudo-random noise generator with NES-style White Noise (`taps 0, 1`) and Metallic (`taps 0, 6`) modes, a pitch/grit clock divider, and a triggerable 4-bit linear decay envelope.
+- **Hardware Note Sequencer (`sequencer.v`):** Master step timer (120 BPM) driving a combinational Note ROM of pre-calculated DDS tuning words.
+- **Zero-Multiplier DSP Architecture:** All wave shaping, DC centering, envelope scaling, and multi-channel mixing are implemented strictly with bit-slicing, bitwise inversion, concatenation shifts, and signed arithmetic right shifts (`>>>`).
+- **Verilog-to-WAV Pipeline (`txt_to_wav.py`):** Converts simulated 16-bit signed integer samples (`audio.txt`) into 48 kHz mono `.wav` audio for rapid acoustic verification without physical FPGA hardware.
 
 ---
 
@@ -19,36 +21,89 @@ A synthesizable **Direct Digital Synthesis (DDS)** chiptune audio engine written
 ### System Parameters
 | Parameter | Value | Notes |
 | :--- | :--- | :--- |
-| **Sample Rate ($f_s$)** | `48,000 Hz` | Standard digital audio rate |
+| **Sample Rate (f_s)** | `48,000 Hz` | Standard digital audio rate |
 | **Output Format** | `16-bit Signed PCM (Q1.15)` | Normalized amplitude range `[-1.0, +1.0)` |
-| **Phase Accumulator Width ($N$)** | `32 bits` | Natural modulo-$2^{32}$ wrap-around |
-| **Frequency Resolution ($\Delta f$)** | `0.000011 Hz` | $\Delta f = f_s / 2^{32}$ |
+| **Phase Accumulator Width (N)** | `32 bits` | Natural modulo-`2^32` wrap-around |
+| **Frequency Resolution (Δf)** | `0.000011 Hz` | `Δf = f_s / 2^32` |
+| **Mixer Internal Width** | `18-bit Signed` | Sign-extended sum prevents overflow |
 
-### DDS Tuning Equation
-Pitch is controlled by the 32-bit `tuning_word` ($M$), which sets the phase step per clock cycle:
+### 1. DDS Tuning Equation (`nco.v`)
+Pitch is controlled by the 32-bit `tuning_word` (`M`), which sets the phase step per clock cycle:
 
-$$f_{\text{out}} = \frac{M \cdot f_s}{2^{32}} \quad \Longrightarrow \quad M = \left\lfloor \frac{f_{\text{out}} \cdot 2^{32}}{f_s} \right\rfloor$$
+```text
+f_out = (M * f_s) / 2^32
+M     = floor((f_out * 2^32) / f_s)
+```
 
-For example, **A4 (440 Hz)** at $48\text{ kHz}$ uses `tuning_word = 32'd39370534`.
+- **Phase Truncation:** All 32 bits are retained in `phase` for long-term pitch accuracy, while only the top 8–16 MSBs are tapped for waveform generation.
+- **DC Offset Elimination:** Audio samples are centered around `0` in two's complement. For the sawtooth wave, subtracting `2^15` (32,768) from the unsigned top 16 bits is accomplished by flipping the MSB (`{~phase[31], phase[30:16]}`).
 
-### Hardware Design Decisions
-- **Phase Truncation:** All 32 bits are retained in `phase` for long-term frequency accuracy, while only the top 8–16 MSBs are tapped for waveform generation.
-- **DC Offset Elimination:** Audio samples are centered around `0` in two's complement. For the sawtooth wave, subtracting $2^{15}$ from the unsigned top 16 bits is accomplished by flipping the MSB (`{~phase[31], phase[30:16]}`).
-- **Headroom Scaling:** Outputs are scaled by `1/2` using a signed arithmetic right shift (`>>> 1`, peaking at $\pm 16,384$) to prevent signed overflow when mixing multiple channels.
+### 2. LFSR Noise & Zero-Multiplier Decay Envelope (`lfsr_noise.v`)
+- **Pseudo-Random Generation:** Initialized to a non-zero seed (`15'h7FFF`) to prevent all-zeros lock-up, the 15-bit shift register cycles through `2^15 - 1 = 32,767` states in White Noise mode (`lfsr[0] ^ lfsr[1]`) or a shorter 93-step robotic loop in Metallic mode (`lfsr[0] ^ lfsr[6]`).
+- **Zero-Multiplier Volume Scaling:** A 1-cycle `trigger` pulse snaps a 4-bit volume register (`vol`) to `15`, which counts down to `0` at a rate set by `decay_rate`. Instead of a hardware multiplier, `vol` is left-shifted by 10 bits via wire concatenation (`{2'b00, vol, 10'd0}`), mapping `0..15` linearly to `0..15,360` (`vol * 1024`).
+
+### 3. Sign-Extended 3-Channel Mixer (`chiptune_top.v`)
+Each channel peaks around `±16,000`; summing three channels directly in 16 bits would exceed `±32,767` and cause harsh two's complement wrap-around distortion.
+1. Each 16-bit channel is **sign-extended to 18 bits** (`{{2{sig[15]}}, sig}`).
+2. All three channels are summed safely in 18-bit signed arithmetic.
+3. The sum is scaled back down via an arithmetic right shift (`>>> 1`, dividing by 2), preserving sign and keeping peak output within `±24,000`.
 
 ---
 
 ## Project Structure
 ```text
 .
-├── nco.v           # Synthesizable multi-waveform Numerically Controlled Oscillator
-├── lfsr_noise.v          # Linear Feedback Shift Register(LFSR) (fakes the randomness of noise)
-├─  tb_noise.v          # LFSR Testbench(Cycles through noises, writes noise_sim)
-├── tb_synth.v      # Simulation testbench (cycles through waveforms, writes audio.txt)
+├── chiptune_top.v  # Top-level 3-channel synth (master timer, ROMs, 2x NCO, LFSR, mixer)
+├── nco.v           # Multi-waveform 32-bit Numerically Controlled Oscillator
+├── lfsr_noise.v    # 15-bit LFSR noise generator with 4-bit linear decay envelope
+├── sequencer.v     # Standalone 16-step hardware note sequencer
+├── tb_top.v        # Top-level testbench (renders 8s full 3-channel chiptune track)
+├── tb_synth.v      # NCO unit testbench (sweeps Square, Pulse, Sawtooth, Triangle)
+├── tb_noise.v      # LFSR unit testbench (renders Hi-Hat, Snare, Explosion hits)
+├── tb_seq.v        # Sequencer + NCO testbench (renders 4s solo melody)
 ├── txt_to_wav.py   # Packs 16-bit signed integer samples into a 48 kHz mono WAV file
 ├── .gitignore      # Excludes simulation binaries and generated audio
 └── README.md       # Project documentation
+```
 
-Windows(PowerShell) Start: iverilog -o synth_sim nco.v tb_synth.v; vvp synth_sim; py txt_to_wav.py
-macOS/Linux Start: iverilog -o synth_sim nco.v tb_synth.v && vvp synth_sim && python3 txt_to_wav.py
+---
 
+## Quick Start
+
+### Prerequisites
+- [Icarus Verilog](https://bleyer.org/icarus/) (`iverilog` and `vvp`)
+- Python 3 (uses only built-in `wave` and `struct` libraries—no external packages required)
+
+### Run Full 3-Channel Synthesizer
+**Windows (PowerShell):**
+```powershell
+iverilog -o full_synth nco.v lfsr_noise.v chiptune_top.v tb_top.v; vvp full_synth; py txt_to_wav.py
+```
+
+**macOS / Linux:**
+```bash
+iverilog -o full_synth nco.v lfsr_noise.v chiptune_top.v tb_top.v && vvp full_synth && python3 txt_to_wav.py
+```
+
+Open `output.wav` to hear two full loops (8 seconds) of the 3-channel chiptune track.
+
+### Run Individual Module Tests (PowerShell)
+```powershell
+# Multi-waveform NCO sweep (4s)
+iverilog -o synth_sim nco.v tb_synth.v; vvp synth_sim; py txt_to_wav.py
+
+# LFSR percussion & decay envelope demo (2.5s)
+iverilog -o noise_sim lfsr_noise.v tb_noise.v; vvp noise_sim; py txt_to_wav.py
+
+# Standalone hardware note sequencer (4s)
+iverilog -o seq_sim nco.v sequencer.v tb_seq.v; vvp seq_sim; py txt_to_wav.py
+```
+
+---
+
+## Roadmap
+- [x] **Milestone 1:** 32-bit NCO generating a 440 Hz square wave + Verilog-to-WAV pipeline
+- [x] **Milestone 2:** Multi-waveform NCO (Variable Pulse, Sawtooth, Triangle, Mute)
+- [x] **Milestone 3:** 15-bit LFSR noise/percussion channel + 4-bit linear decay envelope
+- [x] **Milestone 4:** Hardware note sequencer (step timer + combinational Note ROM)
+- [x] **Milestone 5:** 3-channel chiptune engine with 18-bit sign-extended digital mixer
