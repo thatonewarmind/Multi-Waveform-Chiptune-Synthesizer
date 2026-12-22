@@ -1,14 +1,1 @@
-# Icarus Verilog simulation output
-synth_sim
-*.vvp
-*.vcd
-
-# Generated audio files
-audio.txt
-output.wav
-
-# Python & OS artifacts
-__pycache__/
-*.pyc
-.DS_Store
-
+*
